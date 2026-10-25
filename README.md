@@ -11,7 +11,7 @@
   <h3 align="center">Nomad Drive More Players</h3>
 
   <p align="center">
-    A BepInEx plugin that raises the co-op player limit in Nomad Drive. Pick the player count in game, above the usual 4.
+    A BepInEx plugin that raises the co-op player limit in Nomad Drive to 64. Pick the player count in game, scale the loot to match, and choose whether the lobby has voice chat.
     <br />
     <a href="https://github.com/NunoD87/NomadDrive-MorePlayers#getting-started"><strong>Install guide »</strong></a>
     <br />
@@ -54,20 +54,23 @@
 
 Nomad Drive is a co-op survival game for 1 to 4 players. This mod lifts that cap:
 
-* The **Create Game** player slider goes above 4 (starts at 6, top 8 by default, up to 12 in the config file).
+* The **Create Game** player slider goes up to **64** (starts at 8). The limit comes from Epic Online Services lobbies.
 * The lobby size follows what the host picks, so friends can really join the 5th, 6th, ... seat.
-* The host chooses the number in game. The config file only holds the slider limits.
+* **Loot scales** with the lobby size. The game clamps its economy to 8 players; the mod raises that clamp up to the lobby size.
+* A **Voice chat On/Off** selector is added to Create Game. Epic's voice rooms hold **16** members, so lobbies above 16 are created without voice.
+* The host chooses the numbers in game. The config file only holds limits and defaults.
 
-How it was found: the playtest assemblies show the limit in four places, and the mod patches all of them.
+How it was found: the playtest assemblies show the limit in several places, and the mod patches them.
 
 1. The slider range and its second clamp in `EvilCore.UI` (`CreateGamePanel`).
 2. `LobbyCreateOptions.MaxPlayers` in `EvilCore.Networking`.
-3. The Epic Online Services call that creates the lobby (`MaxLobbyMembers`).
+3. The Epic Online Services call that creates the lobby (`MaxLobbyMembers`), and `EnableRTCRoom` for the voice room.
 4. Mirror's `maxConnections`, which makes the host refuse joins when full.
+5. The world generator's party-size clamp (8), fixed through the packed world settings (see Known Limits).
 
 The game's types are reached through reflection, so this repository contains no game files.
 
-> **Status: v0.x. Tested on the Nomad Drive Early Access Playtest (Unity 6000.0.73) with a 6-player lobby, mod on the host only. Everyone joined and played; minor rendering glitches and small desyncs were seen, nothing that stops gameplay. 7 and 8 players are not tested yet.**
+> **Status: v0.x pre-release for the Nomad Drive Early Access Playtest (Unity 6000.0.73).**
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -116,36 +119,46 @@ folder and set `dll_search_path_override` in `doorstop_config.ini` to that folde
 ## Usage
 
 1. Main menu, **Multiplayer**, **Create Game**.
-2. Drag the **Max players** slider. It now goes up to your configured maximum.
-3. Start the game and share the join code or let friends use the lobby list.
+2. Drag the **Max players** slider. It now goes up to your configured maximum (64 by default).
+3. Set **Voice chat** On or Off. Above 16 players it is locked to Off.
+4. Start the game and share the join code or let friends use the lobby list.
 
 Check the BepInEx log (`BepInEx/LogOutput.log`, or `output_log.txt` next to the `.exe` when the pack redirects it) for:
 
 ```
-Create Game slider range 1..8, starts at 6.
-Party size from slider: 4 -> 6
-EOS lobby MaxLobbyMembers requested: 6
-Mirror maxConnections 4 -> 8
+Create Game slider range 1..64, starts at 8.
+Party size from slider: 4 -> 13
+EOS lobby MaxLobbyMembers requested: 13
+Voice room for lobby of 13: game asked True, mod sets True
+SEED: new world party size 8 -> 13 (loot scaling).
+Mirror maxConnections 4 -> 64
 ```
 
 **Config** (`BepInEx/config/com.nunod87.nomaddrive.moreplayers.cfg`, created on first run):
 
-| Key | Default | Meaning |
+| Section / key | Default | Meaning |
 |---|---|---|
-| `Enabled` | `true` | Switch the mod off without uninstalling |
-| `SliderMaxPlayers` | `8` | Top of the slider, host included. 4 to 12. Above 8 is untested |
-| `DefaultPlayers` | `6` | Where the slider starts, and the lobby size when a lobby is made without the slider (for example turning a single-player world into multiplayer) |
-| `VerboseLog` | `false` | Log every patched call |
+| `General / Enabled` | `true` | Switch the mod off without uninstalling |
+| `Players / SliderMax` | `64` | Top of the slider, host included. 4 to 64 |
+| `Players / DefaultPlayers` | `8` | Where the slider starts, and the lobby size when a lobby is made without the slider (for example turning a single-player world into multiplayer) |
+| `Players / LootScalingMax` | `64` | Raises the game's party-size clamp (8) for loot scaling. Set `8` for the game's own behaviour |
+| `Voice / VoiceChat` | `true` | Default of the Voice chat selector. Updated to your last choice |
+| `Voice / VoiceMaxPlayers` | `16` | Largest lobby that still gets a voice room. Epic's limit is 16; raise it only to test |
+| `Debug / VerboseLog` | `false` | Log every patched call |
+| `Debug / DisableEconomyPatches` | `false` | Do not touch the party-size clamps (loot scaling above 8 turns off) |
+| `Debug / LogOnly` | `false` | Load the mod but apply no behaviour patch; only `SEED:` log lines stay |
+| `Debug / UseClampTranspiler` | `false` | Legacy. Patches `InitializeSeedManager` directly and overwrites saved seeds. Leave off |
 
-**Who needs the mod?** Only the host. The slider, the lobby size and the connection cap are all decided by the host. In testing, a 6-player lobby with the mod on the host only worked: players without the mod saw the lobby and joined normally.
+**Who needs the mod?** Only the host. The slider, the lobby size, the voice room and the connection cap are all decided by the host. In testing, a 6-player lobby with the mod on the host only worked: players without the mod saw the lobby and joined normally.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Known Limits
 
-- Tested with 6 players. 7 and 8 are allowed but untested; 9 to 12 (config only) are untested territory.
-- Minor rendering glitches and small desyncs were reported in a 6-player session. Gameplay was not affected.
-- The game's loot and economy scaling is clamped to 8 players. Above 8 it stays at the 8-player level. Supply amounts can be tuned in the game's lobby settings.
+- **Voice:** Epic's voice rooms hold 16 members, so lobbies above 16 are created without a voice room. Epic lobbies themselves hold 64. The mod cannot raise the voice limit.
+- Loot scaling follows the lobby size, so a world made with 13 players has more loot than one made with 4. A client without the mod clamps the party size to 8 on its side.
+- **Resuming a save** keeps its seed and stored party size. The voice choice is not stored per save; a resumed lobby uses your last Voice chat choice.
+- The mod deliberately does not patch `WorldGenerator.InitializeSeedManager`. Patching it makes Harmony re-emit the method, and the copy overwrote a saved world's seed with a random one.
 - Playtest and release builds can differ. A game update can break the patches. The plugin logs an error if it cannot find the expected types.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -156,8 +169,10 @@ Mirror maxConnections 4 -> 8
 - [x] Raise the Create Game player slider
 - [x] Confirm that clients without the mod can join a 5+ player lobby (host-only works)
 - [x] Seats, spawns and the player list with 6 players
-- [ ] Test 7 and 8 players
-- [ ] Save and load a multiplayer world
+- [x] Raise the slider to 64 and scale the loot
+- [x] Voice chat On/Off on Create Game, off above 16 players
+- [x] Save and load a multiplayer world keeps its seed
+- [ ] Remember the voice and player-count choice per save
 - [ ] Re-check against the 27 Oct 2026 release build
 - [ ] v1.0.0 stable release
 
@@ -203,6 +218,7 @@ Project Link: [https://github.com/NunoD87/NomadDrive-MorePlayers](https://github
 * [BepInEx](https://github.com/BepInEx/BepInEx) and [HarmonyX](https://github.com/BepInEx/HarmonyX)
 * [BepInExPack_NomadDrive](https://www.nexusmods.com/nomaddrive/mods/7) for the game-ready BepInEx setup
 * [UnityDataMiner corlibs](https://unity.bepinex.dev/corlibs/) for the unstripped Unity libraries
+* PapiOphidian, for the Epic Online Services limits this mod is built around: 16 players with voice chat, 64 without
 * Indie Devil, for making Nomad Drive
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

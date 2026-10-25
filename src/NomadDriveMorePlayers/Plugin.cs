@@ -23,17 +23,25 @@ namespace NomadDriveMorePlayers
     {
         public const string Guid = "com.nunod87.nomaddrive.moreplayers";
         public const string Name = "Nomad Drive More Players";
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
 
         internal const int GameDefault = 4;
-        internal const int RecommendedMax = 8;
-        internal const int HardMax = 12;
+        internal const int RecommendedMax = 64;
+        internal const int HardMax = 64;
+        internal const int EosVoiceLimit = 16;
 
+        internal static Plugin Instance;
         internal static ManualLogSource Log;
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<int> SliderMax;
         internal static ConfigEntry<int> DefaultPlayers;
         internal static ConfigEntry<bool> VerboseLog;
+        internal static ConfigEntry<bool> DisableEconomyPatches;
+        internal static ConfigEntry<bool> LogOnly;
+        internal static ConfigEntry<bool> UseClampTranspiler;
+        internal static ConfigEntry<int> EconomyPartyMax;
+        internal static ConfigEntry<bool> VoiceChat;
+        internal static ConfigEntry<int> VoiceMaxPlayers;
 
         // Last value the Create Game slider produced, so the lobby patches do not override a player's own pick.
         private static int _uiPick;
@@ -45,27 +53,55 @@ namespace NomadDriveMorePlayers
         private void Awake()
         {
             Log = Logger;
+            Instance = this;
 
             Enabled = Config.Bind("General", "Enabled", true,
                 "Turn the mod on or off without uninstalling it.");
 
-            SliderMax = Config.Bind("General", "SliderMaxPlayers", RecommendedMax,
+            SliderMax = Config.Bind("Players", "SliderMax", RecommendedMax,
                 new ConfigDescription(
                     "Top of the player-count slider on the Create Game screen (host included). The game ships with 4. " +
-                    "Pick the actual number in game with the slider. Up to " + RecommendedMax + " is recommended: " +
-                    "the game's loot/economy scaling is clamped to " + RecommendedMax + ". " + (RecommendedMax + 1) +
-                    "-" + HardMax + " is allowed but untested (missing seats, spawn problems, lag). " +
-                    "Only the host needs this mod.",
+                    "Epic lobbies hold at most 64. Pick the actual number in game with the slider. " +
+                    "Only the host needs this mod. Large lobbies are lightly tested.",
                     new AcceptableValueRange<int>(GameDefault, HardMax)));
 
-            DefaultPlayers = Config.Bind("General", "DefaultPlayers", 6,
+            DefaultPlayers = Config.Bind("Players", "DefaultPlayers", 8,
                 new ConfigDescription(
                     "Where the slider starts, and the lobby size used when a lobby is created without the slider " +
                     "(for example turning a single-player world into multiplayer). Capped by SliderMaxPlayers.",
                     new AcceptableValueRange<int>(2, HardMax)));
 
+            EconomyPartyMax = Config.Bind("Players", "LootScalingMax", HardMax,
+                new ConfigDescription(
+                    "The game scales loot to the player-count slider but clamps it to 8. This raises that clamp so " +
+                    "loot scales up to this many players. Set 8 for the game's own behaviour. Players without the mod " +
+                    "may clamp the party size to 8 on their side when the world is generated.",
+                    new AcceptableValueRange<int>(8, HardMax)));
+
+            VoiceChat = Config.Bind("Voice", "VoiceChat", true,
+                "Default for the Voice chat selector on the Create Game screen. Updated to your last choice. " +
+                "Also used for lobbies made without that screen.");
+
+            VoiceMaxPlayers = Config.Bind("Voice", "VoiceMaxPlayers", EosVoiceLimit,
+                new ConfigDescription(
+                    "Largest lobby that still gets a voice room. Epic's voice rooms hold 16 members, so bigger lobbies are " +
+                    "created without voice. Raise this only to test whether Epic accepts more.",
+                    new AcceptableValueRange<int>(2, HardMax)));
+
             VerboseLog = Config.Bind("Debug", "VerboseLog", false,
                 "Log every patched call and value change.");
+
+            DisableEconomyPatches = Config.Bind("Debug", "DisableEconomyPatches", false,
+                "Debug switch: do not touch the game's world-generation party-size clamps (loot scaling above 8 turns off). " +
+                "Use it to tell whether those patches are behind a world/seed problem. Seed logging stays on.");
+
+            UseClampTranspiler = Config.Bind("Debug", "UseClampTranspiler", false,
+                "Legacy: patch WorldGenerator.InitializeSeedManager directly to raise the new-world party size. This breaks the " +
+                "saved-world seed (a random seed replaces it on resume). Leave off.");
+
+            LogOnly = Config.Bind("Debug", "LogOnly", false,
+                "Debug switch: load the mod but apply no behaviour patch (no slider, lobby, voice, Mirror or loot changes). " +
+                "Only the SEED: log lines stay. Use it to tell whether the world seed problem comes from the patches or from hooking at all.");
 
             if (!Enabled.Value)
             {
@@ -73,11 +109,7 @@ namespace NomadDriveMorePlayers
                 return;
             }
 
-            if (SliderMax.Value > RecommendedMax)
-                Log.LogWarning("SliderMaxPlayers=" + SliderMax.Value + " is above the recommended " +
-                               RecommendedMax + ". Untested territory.");
-
-            _harmony = new Harmony(Guid);
+                        _harmony = new Harmony(Guid);
 
             // Game assemblies load lazily; patch what is loaded now and the rest as it loads.
             AppDomain.CurrentDomain.AssemblyLoad += (_, args) => TryPatch(args.LoadedAssembly);
@@ -85,7 +117,7 @@ namespace NomadDriveMorePlayers
                 TryPatch(asm);
 
             // Force-load the assemblies we patch so we do not depend on load order.
-            foreach (var name in new[] { "EvilCore.Networking", "EvilCore.UI", "com.Epic.OnlineServices", "Epic.OnlineServices" })
+            foreach (var name in new[] { "EvilCore", "EvilCore.Networking", "EvilCore.UI", "com.Epic.OnlineServices", "Epic.OnlineServices" })
             {
                 try { Assembly.Load(name); }
                 catch (Exception e) { if (VerboseLog.Value) Log.LogInfo("Could not preload " + name + ": " + e.Message); }
@@ -105,14 +137,20 @@ namespace NomadDriveMorePlayers
             string asmName;
             try { asmName = asm.GetName().Name; } catch { return; }
 
+            if (LogOnly.Value) { TryPatchLogOnly(asm, asmName); return; }
+
             bool isNet = asmName == "EvilCore.Networking";
             bool isUi = asmName == "EvilCore.UI";
             bool isEos = asmName.EndsWith("Epic.OnlineServices", StringComparison.OrdinalIgnoreCase);
-            if (!(isNet || isUi || isEos) || !_patched.Add(asmName)) return;
+            bool isGame = asmName == "Assembly-CSharp";
+            bool isCore = asmName == "EvilCore";
+            if (!(isNet || isUi || isEos || isGame || isCore) || !_patched.Add(asmName)) return;
 
             try
             {
-                if (isNet) { PatchLobbyOptions(asm); PatchMirrorManager(asm); }
+                if (isGame) EconomyDiagnostics.Patch(_harmony, asm);
+                else if (isCore) EconomyDiagnostics.PatchSettings(_harmony, asm);
+                else if (isNet) { PatchLobbyOptions(asm); PatchMirrorManager(asm); }
                 else if (isUi) PatchCreateGamePanel(asm);
                 else PatchEosSdk(asm);
             }
@@ -120,6 +158,23 @@ namespace NomadDriveMorePlayers
             {
                 Log.LogError("Patching failed for " + asmName + ": " + e);
             }
+        }
+
+        // LogOnly: only the read-only seed hooks.
+        private void TryPatchLogOnly(Assembly asm, string asmName)
+        {
+            if (!_patched.Add(asmName)) return;
+            try
+            {
+                if (asmName == "Assembly-CSharp") SeedDiagnostics.PatchGame(_harmony, asm);
+                else if (asmName == "EvilCore.Networking")
+                {
+                    var t = asm.GetType("EvilCore.Networking.EOSLobbyManager");
+                    if (t != null) SeedDiagnostics.PatchNetworking(_harmony, t);
+                }
+                if (asmName == "EvilCore.Networking") Log.LogInfo("LogOnly: no behaviour patches are applied.");
+            }
+            catch (Exception e) { Log.LogError("LogOnly patch failed for " + asmName + ": " + e); }
         }
 
         // ---- Create Game slider ----------------------------------------------------------
@@ -148,6 +203,7 @@ namespace NomadDriveMorePlayers
                 nameof(ConfigureSelectorsPostfix), BindingFlags.Static | BindingFlags.NonPublic)));
             _harmony.Patch(partySize, postfix: new HarmonyMethod(typeof(Plugin).GetMethod(
                 nameof(PartySizePostfix), BindingFlags.Static | BindingFlags.NonPublic)));
+            VoiceToggle.PatchPanel(_harmony, panel);
             Log.LogInfo("Create Game slider: patched (max " + SliderMax.Value + ").");
         }
 
@@ -184,7 +240,7 @@ namespace NomadDriveMorePlayers
                     BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 setValue?.Invoke(sel, new object[] { (float)EffectiveDefault() });
 
-                Log.LogInfo("Create Game slider range 1.." + SliderMax.Value + ", starts at " + EffectiveDefault() + ".");
+                Log.LogInfo("Create Game slider range " + min + ".." + SliderMax.Value + ", starts at " + EffectiveDefault() + ".");
             }
             catch (Exception e)
             {
@@ -248,6 +304,15 @@ namespace NomadDriveMorePlayers
             _harmony.Patch(setter, prefix: new HarmonyMethod(typeof(Plugin).GetMethod(
                 nameof(MaxLobbyMembersPrefix), BindingFlags.Static | BindingFlags.NonPublic)));
             Log.LogInfo("Patched EOS CreateLobbyOptions.MaxLobbyMembers (final lobby size).");
+
+            var rtc = optType.GetProperty("EnableRTCRoom")?.GetSetMethod(true);
+            if (rtc == null) Log.LogWarning("Epic.OnlineServices.Lobby.CreateLobbyOptions.EnableRTCRoom setter not found: voice toggle will not work.");
+            else
+            {
+                _harmony.Patch(rtc, prefix: new HarmonyMethod(typeof(VoiceToggle).GetMethod(
+                    nameof(VoiceToggle.EnableRtcPrefix), BindingFlags.Static | BindingFlags.NonPublic)));
+                Log.LogInfo("Patched EOS CreateLobbyOptions.EnableRTCRoom (voice toggle).");
+            }
         }
 
         private static void MaxLobbyMembersPrefix(ref uint value)
@@ -255,12 +320,16 @@ namespace NomadDriveMorePlayers
             try
             {
                 Log.LogInfo("EOS lobby MaxLobbyMembers requested: " + value);
-                if (value < GameDefault) return;       // single player, or the host picked fewer
-                if (IsFromSlider(value)) return;       // the host chose this on the slider
-                uint target = (uint)EffectiveDefault();
-                if (value == target) return;
-                Log.LogInfo("EOS lobby MaxLobbyMembers " + value + " -> " + target + " (no slider pick)");
-                value = target;
+                if (value == GameDefault && !IsFromSlider(value))
+                {
+                    uint target = (uint)EffectiveDefault();
+                    if (value != target)
+                    {
+                        Log.LogInfo("EOS lobby MaxLobbyMembers " + value + " -> " + target + " (no slider pick)");
+                        value = target;
+                    }
+                }
+                VoiceToggle.RememberLobbySize(value);
             }
             catch (Exception e)
             {
@@ -279,6 +348,7 @@ namespace NomadDriveMorePlayers
                 return;
             }
 
+            SeedDiagnostics.PatchNetworking(_harmony, lobbyType);
             var prefix = new HarmonyMethod(typeof(Plugin).GetMethod(nameof(LobbyOptionsPrefix),
                 BindingFlags.Static | BindingFlags.NonPublic));
 
@@ -352,11 +422,14 @@ namespace NomadDriveMorePlayers
                     try { current = Convert.ToInt64(field.GetValue(arg)); }
                     catch { continue; }
 
+                    Log.LogInfo("SEED: lobby options in " + EconomyDiagnostics.Dump(arg));
                     if (VerboseLog.Value)
                         Log.LogInfo("Lobby create requested MaxPlayers=" + current + " (" + field.FieldType.Name + ")");
 
-                    if (current < GameDefault) continue;   // single player, or the host picked fewer
-                    if (IsFromSlider(current)) continue;   // the host chose this on the slider
+                    // Only the game's own default (4, e.g. a solo world turned multiplayer) is replaced.
+                    // Anything else is a real size: the slider pick, or the size stored in a save being resumed.
+                    if (current != GameDefault) continue;
+                    if (IsFromSlider(current)) continue;   // the host chose exactly 4 on the slider
 
                     int target = EffectiveDefault();
                     if (current == target) continue;
