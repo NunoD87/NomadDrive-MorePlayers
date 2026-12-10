@@ -23,7 +23,7 @@ namespace NomadDriveMorePlayers
     {
         public const string Guid = "com.nunod87.nomaddrive.moreplayers";
         public const string Name = "Nomad Drive More Players";
-        public const string Version = "0.3.0";
+        public const string Version = "0.3.1";
 
         internal const int GameDefault = 4;
         internal const int RecommendedMax = 64;

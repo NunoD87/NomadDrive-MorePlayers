@@ -173,7 +173,7 @@ Mirror maxConnections 4 -> 64
 - [x] Voice chat On/Off on Create Game, off above 16 players
 - [x] Save and load a multiplayer world keeps its seed
 - [ ] Remember the voice and player-count choice per save
-- [ ] Re-check against the 27 Oct 2026 release build
+- [x] Re-checked against Steam build 26391437 (3 Nov 2026 update): every type, method and field this plugin looks up still exists. In-game test pending.
 - [ ] v1.0.0 stable release
 
 See the [open issues](https://github.com/NunoD87/NomadDrive-MorePlayers/issues) for a full list of proposed features (and known issues).
